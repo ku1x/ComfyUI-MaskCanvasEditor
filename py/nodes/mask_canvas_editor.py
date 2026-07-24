@@ -23,10 +23,24 @@ class MaskCanvasEditor:
 
     @classmethod
     def INPUT_TYPES(cls):
+        input_dir = folder_paths.get_input_directory()
+        files = []
+        if os.path.isdir(input_dir):
+            files = sorted([
+                f for f in os.listdir(input_dir)
+                if os.path.isfile(os.path.join(input_dir, f))
+                and f.lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.bmp'))
+            ])
         return {
             "required": {
                 "mask": ("MASK",),
+            },
+            "optional": {
                 "image": ("IMAGE",),
+                "internal_image": (files if files else ["None"], {
+                    "default": "None",
+                    "image_upload": True,
+                }),
             },
             "hidden": {
                 "unique_id": "UNIQUE_ID",
@@ -47,7 +61,9 @@ class MaskCanvasEditor:
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
-        return kwargs.get("transform_state", "{}")
+        state = kwargs.get("transform_state", "{}")
+        internal = kwargs.get("internal_image", "None")
+        return f"{state}|{internal}"
 
     @staticmethod
     def _get_bbox(mask: torch.Tensor):
@@ -144,13 +160,35 @@ class MaskCanvasEditor:
         img_pil.save(filepath, compress_level=1)
         return filename, h, w
 
+    @staticmethod
+    def _load_image_from_file(filepath: str) -> torch.Tensor:
+        """Load an image file and return as a CHW tensor [1, H, W, C] in 0-1 range."""
+        from PIL import Image
+        import numpy as np
+        pil_img = Image.open(filepath).convert("RGB")
+        img_np = np.array(pil_img).astype(np.float32) / 255.0
+        return torch.from_numpy(img_np).unsqueeze(0)
+
     def process(
         self,
         mask: torch.Tensor,
-        image: torch.Tensor,
+        image: torch.Tensor = None,
         transform_state: str = "{}",
         unique_id: str = "0",
+        internal_image: str = "None",
     ):
+        # If no external image connected, load from internal_image combo
+        if image is None:
+            if internal_image and internal_image != "None":
+                img_path = folder_paths.get_annotated_filepath(internal_image)
+                image = self._load_image_from_file(img_path)
+                image = image.to(mask.device)
+            else:
+                raise ValueError(
+                    "No image provided. Either connect an IMAGE input "
+                    "or select a file from the 'internal_image' combo."
+                )
+
         state = json.loads(transform_state) if transform_state else {}
         scale = float(state.get("scale", 1.0))
         rotation = float(state.get("rotation", 0.0))

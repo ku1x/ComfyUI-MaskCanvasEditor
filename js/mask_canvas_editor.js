@@ -68,6 +68,42 @@ app.registerExtension({
         this._openEditor();
       });
 
+      // ── internal_image combo: load image immediately on selection ──
+      const self = this;
+      const imgWidget = this.widgets?.find((w) => w.name === "internal_image");
+      if (imgWidget) {
+        const origCB = imgWidget.callback;
+        imgWidget.callback = function (val) {
+          origCB?.call(this, val);
+          if (!val || val === "None") return;
+          // Split "subfolder/filename.ext" if present
+          let filename = val;
+          let subfolder = "";
+          const si = val.lastIndexOf("/");
+          if (si >= 0) {
+            filename = val.substring(si + 1);
+            subfolder = val.substring(0, si);
+          }
+          const img = new Image();
+          img.onload = () => {
+            self.__mce_img = img;
+            self.__mce_imgW = img.naturalWidth;
+            self.__mce_imgH = img.naturalHeight;
+            self.__mce_origW = img.naturalWidth;
+            self.__mce_origH = img.naturalHeight;
+            self.setDirtyCanvas(true, true);
+          };
+          img.onerror = () => {
+            console.warn("[MaskCanvasEditor] Failed to load internal image:", filename);
+          };
+          img.src = `/view?filename=${filename}&type=input&subfolder=${subfolder}&t=${Date.now()}`;
+        };
+        // If a value is already set (e.g. restored from workflow JSON), load it now
+        if (imgWidget.value && imgWidget.value !== "None") {
+          imgWidget.callback(imgWidget.value);
+        }
+      }
+
       this.onResize?.(this.size);
     };
 

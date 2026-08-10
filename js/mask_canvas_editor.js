@@ -10,6 +10,8 @@
  */
 
 import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+import { applyCanvasTransform, screenDeltaToOffset } from "./mce_transform.js";
 
 const NODE_TYPE = "MaskCanvasEditor";
 
@@ -27,6 +29,79 @@ const PANEL_H = 600;
 const CANVAS_W = 960;
 const CANVAS_H = 600;
 
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function finiteNumber(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function roundTo(value, digits = 2) {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function normalizeState(value = {}) {
+  return {
+    scale: clamp(finiteNumber(value.scale, DEFAULT_STATE.scale), 0.01, 10),
+    rotation: clamp(finiteNumber(value.rotation, DEFAULT_STATE.rotation), -180, 180),
+    flipH: value.flipH === true,
+    flipV: value.flipV === true,
+    offsetX: clamp(finiteNumber(value.offsetX, DEFAULT_STATE.offsetX), -8192, 8192),
+    offsetY: clamp(finiteNumber(value.offsetY, DEFAULT_STATE.offsetY), -8192, 8192),
+  };
+}
+
+function splitImageValue(value) {
+  let filename = value;
+  let subfolder = "";
+  const separator = value.lastIndexOf("/");
+  if (separator >= 0) {
+    filename = value.substring(separator + 1);
+    subfolder = value.substring(0, separator);
+  }
+  return { filename, subfolder, type: "input" };
+}
+
+function imageViewUrl({ filename, subfolder = "", type = "input" }) {
+  const params = new URLSearchParams({
+    filename,
+    subfolder,
+    type,
+    t: String(Date.now()),
+  });
+  return `/view?${params.toString()}`;
+}
+
+function chooseImageFile() {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    let settled = false;
+    const finish = (file) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("focus", onWindowFocus);
+      input.remove();
+      resolve(file);
+    };
+    const onWindowFocus = () => {
+      window.setTimeout(() => finish(input.files?.[0] || null), 0);
+    };
+    input.type = "file";
+    input.accept = "image/png,image/jpeg,image/webp,image/bmp";
+    input.style.display = "none";
+    input.addEventListener("change", () => {
+      finish(input.files?.[0] || null);
+    }, { once: true });
+    input.addEventListener("cancel", () => finish(null), { once: true });
+    window.addEventListener("focus", onWindowFocus, { once: true });
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
 // ─────────────────────────────────────────────────────────────
 //  Extension
 // ─────────────────────────────────────────────────────────────
@@ -36,11 +111,104 @@ app.registerExtension({
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name !== NODE_TYPE) return;
 
+    nodeType.prototype._mceLoadServerImage = function (
+      imageRef,
+      { originalWidth = 0, originalHeight = 0, openEditor = false } = {},
+    ) {
+      const generation = (this.__mce_imageGeneration || 0) + 1;
+      this.__mce_imageGeneration = generation;
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          if (generation !== this.__mce_imageGeneration) {
+            resolve(img);
+            return;
+          }
+          this.__mce_img = img;
+          this.__mce_imgW = img.naturalWidth;
+          this.__mce_imgH = img.naturalHeight;
+          this.__mce_origW = originalWidth || img.naturalWidth;
+          this.__mce_origH = originalHeight || img.naturalHeight;
+          this.__mce_imgSource = imageRef;
+          this.setDirtyCanvas(true, true);
+          this.__mce_editorRender?.();
+          if (openEditor) this._openEditor();
+          resolve(img);
+        };
+        img.onerror = () => {
+          if (generation !== this.__mce_imageGeneration) {
+            resolve(img);
+            return;
+          }
+          reject(new Error(`Unable to load ${imageRef.filename}`));
+        };
+        img.src = imageViewUrl(imageRef);
+      });
+    };
+
+    nodeType.prototype._mceUploadBackground = async function ({ openEditor = true } = {}) {
+      const connectedImage = this.inputs?.find((input) => input.name === "image");
+      if (connectedImage?.link != null) {
+        window.alert(
+          "Mask Canvas Editor: disconnect the IMAGE input before using Load Background. " +
+          "A connected IMAGE takes priority over the uploaded file.",
+        );
+        return;
+      }
+      const file = await chooseImageFile();
+      if (!file) return;
+
+      const loadButton = this.__mce_loadButton;
+      const previousLabel = loadButton?.name;
+      if (loadButton) loadButton.name = "⏳ Uploading...";
+      this.setDirtyCanvas(true, true);
+
+      try {
+        const body = new FormData();
+        body.append("image", file);
+        body.append("type", "input");
+        body.append("overwrite", "false");
+
+        const response = await api.fetchApi("/upload/image", {
+          method: "POST",
+          body,
+        });
+        if (!response.ok) {
+          throw new Error(`Upload failed (${response.status} ${response.statusText})`);
+        }
+
+        const result = await response.json();
+        const imageRef = {
+          filename: result.name || file.name,
+          subfolder: result.subfolder || "",
+          type: result.type || "input",
+        };
+        const widgetValue = imageRef.subfolder
+          ? `${imageRef.subfolder}/${imageRef.filename}`
+          : imageRef.filename;
+        const imageWidget = this.widgets?.find((widget) => widget.name === "internal_image");
+        if (imageWidget) {
+          const values = imageWidget.options?.values;
+          if (Array.isArray(values) && !values.includes(widgetValue)) values.push(widgetValue);
+          imageWidget.value = widgetValue;
+        }
+
+        await this._mceLoadServerImage(imageRef, { openEditor });
+        if (this.graph) this.graph._version = (this.graph._version || 0) + 1;
+      } catch (error) {
+        console.error("[MaskCanvasEditor] Failed to load background:", error);
+        window.alert(`Mask Canvas Editor: ${error.message}`);
+      } finally {
+        if (loadButton) loadButton.name = previousLabel || "🖼 Load Background";
+        this.setDirtyCanvas(true, true);
+      }
+    };
+
     const origOnCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       origOnCreated?.apply(this, arguments);
-      this.size = [240, 80];
-      this.__mce_state = { ...DEFAULT_STATE };
+      this.size = [260, 110];
+      this.__mce_state = normalizeState();
       this.__mce_img = null;
       this.__mce_imgW = 0;
       this.__mce_imgH = 0;
@@ -49,20 +217,27 @@ app.registerExtension({
       this.__mce_bboxW = 0;
       this.__mce_bboxH = 0;
       this.__mce_zoom = 1;
+      this.__mce_imgSource = null;
+      this.__mce_imageGeneration = 0;
+      this.__mce_editorRender = null;
 
       // Hidden bridge widget for transform_state
       const sw = this.addWidget("text", "transform_state", "{}", () => {}, {});
       sw.hidden = true;
       sw.computeSize = () => [0, -4];
       sw.draw = () => {};
-      sw.serializeValue = () => JSON.stringify(this.__mce_state);
+      sw.serializeValue = () => JSON.stringify(normalizeState(this.__mce_state));
 
       try {
         const v = sw.value;
         if (v && v !== "{}") {
-          this.__mce_state = { ...DEFAULT_STATE, ...JSON.parse(v) };
+          this.__mce_state = normalizeState(JSON.parse(v));
         }
       } catch (_) {}
+
+      this.__mce_loadButton = this.addWidget("button", "🖼 Load Background", null, () => {
+        this._mceUploadBackground({ openEditor: true });
+      });
 
       this.addWidget("button", "🎨 Open Canvas Editor", null, () => {
         this._openEditor();
@@ -76,27 +251,9 @@ app.registerExtension({
         imgWidget.callback = function (val) {
           origCB?.call(this, val);
           if (!val || val === "None") return;
-          // Split "subfolder/filename.ext" if present
-          let filename = val;
-          let subfolder = "";
-          const si = val.lastIndexOf("/");
-          if (si >= 0) {
-            filename = val.substring(si + 1);
-            subfolder = val.substring(0, si);
-          }
-          const img = new Image();
-          img.onload = () => {
-            self.__mce_img = img;
-            self.__mce_imgW = img.naturalWidth;
-            self.__mce_imgH = img.naturalHeight;
-            self.__mce_origW = img.naturalWidth;
-            self.__mce_origH = img.naturalHeight;
-            self.setDirtyCanvas(true, true);
-          };
-          img.onerror = () => {
-            console.warn("[MaskCanvasEditor] Failed to load internal image:", filename);
-          };
-          img.src = `/view?filename=${filename}&type=input&subfolder=${subfolder}&t=${Date.now()}`;
+          return self._mceLoadServerImage(splitImageValue(val)).catch((error) => {
+            console.warn("[MaskCanvasEditor] Failed to load internal image:", error);
+          });
         };
         // If a value is already set (e.g. restored from workflow JSON), load it now
         if (imgWidget.value && imgWidget.value !== "None") {
@@ -114,7 +271,7 @@ app.registerExtension({
       const sw = this.widgets?.find((w) => w.name === "transform_state");
       if (sw && sw.value && sw.value !== "{}") {
         try {
-          this.__mce_state = { ...DEFAULT_STATE, ...JSON.parse(sw.value) };
+          this.__mce_state = normalizeState(JSON.parse(sw.value));
         } catch (_) {}
       }
     };
@@ -166,18 +323,19 @@ app.registerExtension({
         this.__mce_bboxH = info.bbox_h || 0;
       }
       if (!preview) return;
-      const url = `/view?filename=${preview.filename}&subfolder=${preview.subfolder || ""}&type=${preview.type || "temp"}&t=${Date.now()}`;
-      if (url === this.__mce_previewUrl) return;
-      this.__mce_previewUrl = url;
-
-      const img = new Image();
-      img.onload = () => {
-        this.__mce_img = img;
-        this.__mce_imgW = img.naturalWidth;
-        this.__mce_imgH = img.naturalHeight;
-        this.setDirtyCanvas(true, true);
-      };
-      img.src = url;
+      this._mceLoadServerImage(
+        {
+          filename: preview.filename,
+          subfolder: preview.subfolder || "",
+          type: preview.type || "temp",
+        },
+        {
+          originalWidth: info?.orig_w || this.__mce_origW,
+          originalHeight: info?.orig_h || this.__mce_origH,
+        },
+      ).catch((error) => {
+        console.warn("[MaskCanvasEditor] Failed to load execution preview:", error);
+      });
     };
 
     // ── Floating Editor Panel ──────────────────────────────
@@ -188,7 +346,7 @@ app.registerExtension({
       }
 
       const self = this;
-      const state = this.__mce_state;
+      const state = normalizeState(this.__mce_state);
 
       // ── Panel DOM ──
       const panel = document.createElement("div");
@@ -220,6 +378,11 @@ app.registerExtension({
       title.style.cssText = "font-weight:700;font-size:15px;color:#cdd6f4;margin-right:8px;";
       header.appendChild(title);
 
+      const loadBgBtn = makeBtn("🖼 Load Background", "#45475a", "#cdd6f4", async () => {
+        loadBgBtn.disabled = true;
+        await self._mceUploadBackground({ openEditor: false });
+        loadBgBtn.disabled = false;
+      });
       const flipHBtn = makeBtn(state.flipH ? "↔ H ✓" : "↔ H",
         state.flipH ? "#89b4fa" : "#313244",
         state.flipH ? "#1e1e2e" : "#cdd6f4",
@@ -234,6 +397,7 @@ app.registerExtension({
         state.offsetX = 0; state.offsetY = 0;
         updateFlipBtns(); syncSliders(); updateInfo(); render();
       });
+      header.appendChild(loadBgBtn);
       header.appendChild(flipHBtn);
       header.appendChild(flipVBtn);
       header.appendChild(resetBtn);
@@ -277,11 +441,12 @@ app.registerExtension({
         background:#11111b;
       `;
       const canvas = document.createElement("canvas");
-      canvas.style.cssText = "cursor:grab;";
-      canvas.width = CANVAS_W;
-      canvas.height = CANVAS_H;
+      canvas.style.cssText = "cursor:grab;width:100%;height:100%;display:block;touch-action:none;";
       canvasWrap.appendChild(canvas);
       body.appendChild(canvasWrap);
+      let logicalW = CANVAS_W;
+      let logicalH = CANVAS_H;
+      let pixelRatio = 1;
 
       // ── Sidebar ──
       const sidebar = document.createElement("div");
@@ -300,20 +465,21 @@ app.registerExtension({
         let t = "";
         if (oW && oH) t += `Image: ${oW}×${oH}\n`;
         if (bW && bH) t += `Mask: ${bW}×${bH}\n`;
-        t += `Display: ${CANVAS_W}×${CANVAS_H}`;
+        else t += "Mask: awaiting first execution\n";
+        t += `Display: ${Math.round(logicalW)}×${Math.round(logicalH)}`;
         return t;
       }
 
       sidebar.innerHTML = `
         <div style="font-weight:600;font-size:14px;border-bottom:1px solid #313244;padding-bottom:8px;">Controls</div>
         <div><label style="display:flex;justify-content:space-between;">Scale <span id="mce-v-scale" style="color:#89b4fa;">${state.scale.toFixed(2)}</span></label>
-          <input type="range" id="mce-s-scale" min="0.1" max="5" step="0.01" value="${state.scale}" style="width:100%;accent-color:#89b4fa;"></div>
+          <input type="range" id="mce-s-scale" min="0.01" max="10" step="0.001" value="${state.scale}" style="width:100%;accent-color:#89b4fa;"></div>
         <div><label style="display:flex;justify-content:space-between;">Rotation <span id="mce-v-rot" style="color:#a6e3a1;">${state.rotation.toFixed(1)}°</span></label>
-          <input type="range" id="mce-s-rot" min="-180" max="180" step="0.5" value="${state.rotation}" style="width:100%;accent-color:#a6e3a1;"></div>
-        <div><label style="display:flex;justify-content:space-between;">Offset X <span id="mce-v-ox" style="color:#fab387;">${state.offsetX}</span></label>
-          <input type="range" id="mce-s-ox" min="-8192" max="8192" step="1" value="${state.offsetX}" style="width:100%;accent-color:#fab387;"></div>
-        <div><label style="display:flex;justify-content:space-between;">Offset Y <span id="mce-v-oy" style="color:#f9e2af;">${state.offsetY}</span></label>
-          <input type="range" id="mce-s-oy" min="-8192" max="8192" step="1" value="${state.offsetY}" style="width:100%;accent-color:#f9e2af;"></div>
+          <input type="range" id="mce-s-rot" min="-180" max="180" step="0.1" value="${state.rotation}" style="width:100%;accent-color:#a6e3a1;"></div>
+        <div><label style="display:flex;justify-content:space-between;">Offset X <span id="mce-v-ox" style="color:#fab387;">${state.offsetX.toFixed(1)}</span></label>
+          <input type="range" id="mce-s-ox" min="-8192" max="8192" step="0.1" value="${state.offsetX}" style="width:100%;accent-color:#fab387;"></div>
+        <div><label style="display:flex;justify-content:space-between;">Offset Y <span id="mce-v-oy" style="color:#f9e2af;">${state.offsetY.toFixed(1)}</span></label>
+          <input type="range" id="mce-s-oy" min="-8192" max="8192" step="0.1" value="${state.offsetY}" style="width:100%;accent-color:#f9e2af;"></div>
         <pre id="mce-info-box" style="
           background:#11111b; border-radius:6px; padding:8px;
           font-size:11px; line-height:1.5; color:#6c7086;
@@ -323,6 +489,7 @@ app.registerExtension({
           <div>🖱 <b>Drag</b> to pan</div>
           <div>🖱 <b>Scroll</b> to zoom</div>
           <div>🖱 <b>Shift+Scroll</b> to rotate</div>
+          <div>⌨ <b>Arrow</b> 1px · <b>Alt+Arrow</b> 0.1px</div>
           <div>⌨ <b>R</b> to reset</div>
           <div style="margin-top:6px;">Mask window size = actual crop output size.</div>
         </div>
@@ -339,7 +506,7 @@ app.registerExtension({
       `;
       const statusText = document.createElement("span");
       statusText.style.cssText = "font-size:11px;color:#6c7086;flex:1;";
-      statusText.textContent = "Preview matches output";
+      statusText.textContent = "Same transform order as backend output";
       footer.appendChild(statusText);
       footer.appendChild(makeBtn("Cancel", "#313244", "#cdd6f4", () => closePanel(false)));
       footer.appendChild(makeBtn("✅ Apply", "#89b4fa", "#1e1e2e", () => closePanel(true)));
@@ -364,8 +531,8 @@ app.registerExtension({
       function updateInfo() {
         setText("mce-v-scale", state.scale.toFixed(2));
         setText("mce-v-rot", state.rotation.toFixed(1) + "°");
-        setText("mce-v-ox", state.offsetX);
-        setText("mce-v-oy", state.offsetY);
+        setText("mce-v-ox", state.offsetX.toFixed(1));
+        setText("mce-v-oy", state.offsetY.toFixed(1));
         const b = panel.querySelector("#mce-info-box");
         if (b) b.textContent = getInfoText();
       }
@@ -385,7 +552,8 @@ app.registerExtension({
       // ── Canvas render (unified coordinate system) ─────────
       function render() {
         const ctx = canvas.getContext("2d");
-        const W = CANVAS_W, H = CANVAS_H;
+        const W = logicalW, H = logicalH;
+        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
         ctx.clearRect(0, 0, W, H);
         ctx.fillStyle = "#11111b";
         ctx.fillRect(0, 0, W, H);
@@ -396,27 +564,23 @@ app.registerExtension({
         const origW = self.__mce_origW || self.__mce_imgW || W;
         const origH = self.__mce_origH || self.__mce_imgH || H;
         // Mask bbox dimensions (in actual image pixel space)
-        const bboxW = self.__mce_bboxW || Math.round(Math.min(W * 0.3, 200));
-        const bboxH = self.__mce_bboxH || Math.round(Math.min(H * 0.3, 200));
+        const bboxW = self.__mce_bboxW || Math.max(1, Math.round(origW * 0.35));
+        const bboxH = self.__mce_bboxH || Math.max(1, Math.round(origH * 0.35));
 
         // Zoom-to-fit: show the full image centered in the canvas
         // This is the base zoom — 1 "image pixel" = zoom "canvas pixels"
-        const zoom = Math.max(0.05, Math.min(
-          W * 0.85 / Math.max(origW, 1),
-          H * 0.85 / Math.max(origH, 1),
+        const viewW = Math.max(origW, bboxW);
+        const viewH = Math.max(origH, bboxH);
+        const zoom = Math.max(0.001, Math.min(
+          W * 0.85 / Math.max(viewW, 1),
+          H * 0.85 / Math.max(viewH, 1),
           5.0
         ));
         self.__mce_zoom = zoom;
 
         // ── Draw image with transforms ──
         ctx.save();
-        ctx.translate(cx, cy);
-        ctx.scale(zoom, zoom);                       // base zoom (fit image to canvas)
-        ctx.scale(state.scale, state.scale);          // user scale
-        ctx.rotate((state.rotation * Math.PI) / 180); // user rotation
-        if (state.flipH) ctx.scale(-1, 1);           // user flip H
-        if (state.flipV) ctx.scale(1, -1);           // user flip V
-        ctx.translate(state.offsetX, state.offsetY);  // user offset (in image pixels)
+        applyCanvasTransform(ctx, state, zoom, cx, cy);
 
         if (self.__mce_img && self.__mce_img.complete && self.__mce_img.naturalWidth > 0) {
           // Draw preview image stretched to original image pixel dimensions
@@ -486,7 +650,7 @@ app.registerExtension({
         );
 
         // Canvas size label (bottom-right)
-        const label = `${CANVAS_W} × ${CANVAS_H}`;
+        const label = `${Math.round(W)} × ${Math.round(H)}`;
         ctx.font = "bold 11px monospace";
         const lw = ctx.measureText(label).width;
         ctx.fillStyle = "rgba(0,0,0,0.45)";
@@ -496,6 +660,23 @@ app.registerExtension({
         ctx.fillText(label, W - lw - 9, H - 11);
         ctx.textAlign = "start";
       }
+
+      function resizeCanvas() {
+        const rect = canvasWrap.getBoundingClientRect();
+        logicalW = Math.max(1, Math.round(rect.width || CANVAS_W));
+        logicalH = Math.max(1, Math.round(rect.height || CANVAS_H));
+        pixelRatio = clamp(window.devicePixelRatio || 1, 1, 2);
+        const backingW = Math.max(1, Math.round(logicalW * pixelRatio));
+        const backingH = Math.max(1, Math.round(logicalH * pixelRatio));
+        if (canvas.width !== backingW || canvas.height !== backingH) {
+          canvas.width = backingW;
+          canvas.height = backingH;
+        }
+        updateInfo();
+        render();
+      }
+
+      const resizeObserver = new ResizeObserver(resizeCanvas);
 
       // ── Slider binding ──
       function bindSlider(slId, valId, key, parseFn, fmtFn) {
@@ -510,47 +691,60 @@ app.registerExtension({
       }
       bindSlider("mce-s-scale", "mce-v-scale", "scale", parseFloat, (v) => v.toFixed(2));
       bindSlider("mce-s-rot", "mce-v-rot", "rotation", parseFloat, (v) => v.toFixed(1) + "°");
-      bindSlider("mce-s-ox", "mce-v-ox", "offsetX", (v) => parseInt(v) || 0, (v) => v);
-      bindSlider("mce-s-oy", "mce-v-oy", "offsetY", (v) => parseInt(v) || 0, (v) => v);
+      bindSlider("mce-s-ox", "mce-v-ox", "offsetX", (v) => parseFloat(v) || 0, (v) => v.toFixed(1));
+      bindSlider("mce-s-oy", "mce-v-oy", "offsetY", (v) => parseFloat(v) || 0, (v) => v.toFixed(1));
 
-      // ── Canvas mouse drag ──
+      // ── Canvas pointer drag ──
       let dragging = false, dsx = 0, dsy = 0, dox = 0, doy = 0;
 
-      canvas.addEventListener("mousedown", (e) => {
+      const onPointerDown = (e) => {
         dragging = true;
         dsx = e.clientX; dsy = e.clientY;
         dox = state.offsetX; doy = state.offsetY;
         canvas.style.cursor = "grabbing";
-      });
+        canvas.setPointerCapture?.(e.pointerId);
+      };
 
-      window.addEventListener("mousemove", (e) => {
+      const onPointerMove = (e) => {
         if (!dragging) return;
-        // Drag sensitivity: screen delta → image pixel delta
-        // 1 screen pixel = 1/(zoom * scale) image pixels
-        const sens = 1 / (self.__mce_zoom * Math.max(state.scale, 0.1));
-        const dx = Math.round((e.clientX - dsx) * sens);
-        const dy = Math.round((e.clientY - dsy) * sens);
-        state.offsetX = Math.max(-8192, Math.min(8192, dox + dx));
-        state.offsetY = Math.max(-8192, Math.min(8192, doy + dy));
+        // Offset is defined in output/image pixels and is intentionally not
+        // affected by scale, rotation or flip. This matches the backend grid.
+        const [dx, dy] = screenDeltaToOffset(
+          e.clientX - dsx,
+          e.clientY - dsy,
+          self.__mce_zoom,
+        );
+        state.offsetX = roundTo(clamp(dox + dx, -8192, 8192), 2);
+        state.offsetY = roundTo(clamp(doy + dy, -8192, 8192), 2);
         syncSliders();
         updateInfo();
         render();
-      });
+      };
 
-      window.addEventListener("mouseup", () => {
+      const onPointerUp = (e) => {
         if (dragging) { dragging = false; canvas.style.cursor = "grab"; }
-      });
+        if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      };
+
+      canvas.addEventListener("pointerdown", onPointerDown);
+      canvas.addEventListener("pointermove", onPointerMove);
+      canvas.addEventListener("pointerup", onPointerUp);
+      canvas.addEventListener("pointercancel", onPointerUp);
 
       // ── Canvas wheel ──
       canvas.addEventListener("wheel", (e) => {
         e.preventDefault();
         if (e.shiftKey) {
-          state.rotation += e.deltaY > 0 ? -5 : 5;
-          state.rotation = Math.max(-180, Math.min(180, state.rotation));
+          const step = e.altKey ? 0.1 : 1;
+          state.rotation = roundTo(clamp(
+            state.rotation + (e.deltaY > 0 ? -step : step),
+            -180,
+            180,
+          ), 1);
           panel.querySelector("#mce-s-rot").value = state.rotation;
         } else {
-          state.scale += e.deltaY > 0 ? -0.05 : 0.05;
-          state.scale = Math.max(0.01, Math.min(10, Math.round(state.scale * 100) / 100));
+          const factor = Math.exp(-e.deltaY * 0.001);
+          state.scale = roundTo(clamp(state.scale * factor, 0.01, 10), 4);
           panel.querySelector("#mce-s-scale").value = state.scale;
         }
         updateInfo();
@@ -563,26 +757,49 @@ app.registerExtension({
           document.removeEventListener("keydown", onKeyDown);
           return;
         }
+        const isEditingField = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+        if (isEditingField) return;
         if (e.key === "Escape") closePanel(false);
         if (e.key === "Enter" && !e.shiftKey) closePanel(true);
         if (e.key === "r" && !e.ctrlKey && !e.metaKey) resetBtn.onclick();
+        const delta = e.altKey ? 0.1 : (e.shiftKey ? 10 : 1);
+        const movement = {
+          ArrowLeft: [-delta, 0],
+          ArrowRight: [delta, 0],
+          ArrowUp: [0, -delta],
+          ArrowDown: [0, delta],
+        }[e.key];
+        if (movement) {
+          e.preventDefault();
+          state.offsetX = roundTo(clamp(state.offsetX + movement[0], -8192, 8192), 2);
+          state.offsetY = roundTo(clamp(state.offsetY + movement[1], -8192, 8192), 2);
+          syncSliders();
+          updateInfo();
+          render();
+        }
       };
       document.addEventListener("keydown", onKeyDown);
 
       // ── Close ──
       function closePanel(apply) {
         if (apply) {
+          self.__mce_state = normalizeState(state);
           const sw = self.widgets?.find((w) => w.name === "transform_state");
-          if (sw) sw.value = JSON.stringify(state);
+          if (sw) sw.value = JSON.stringify(self.__mce_state);
           if (self.graph) self.graph._version = (self.graph._version || 0) + 1;
+          self.setDirtyCanvas(true, true);
         }
         document.removeEventListener("keydown", onKeyDown);
+        resizeObserver.disconnect();
+        self.__mce_editorRender = null;
         if (panel.parentNode) panel.parentNode.removeChild(panel);
         self.__mce_panel = null;
       }
 
       // ── Kick off ──
-      render();
+      self.__mce_editorRender = resizeCanvas;
+      resizeObserver.observe(canvasWrap);
+      resizeCanvas();
     };
   },
 });

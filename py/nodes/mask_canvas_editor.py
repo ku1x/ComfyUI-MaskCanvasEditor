@@ -1,9 +1,8 @@
 """
 Mask Canvas Editor Node
-A fully graphical ComfyUI node — the node body itself is an interactive canvas editor.
-Position a background image behind a mask region with direct visual manipulation:
-drag to pan, scroll to zoom, shift+scroll to rotate, buttons to flip.
-No parameter sliders needed — everything is controlled through the canvas.
+A graphical ComfyUI node with a responsive floating canvas editor.
+Load a background directly from the node, then position it behind a mask region
+with drag, scroll, precise sliders, keyboard nudging, rotation, and flip controls.
 
 The input image is saved as a preview so the frontend canvas shows the actual
 image as the background rather than a placeholder grid.
@@ -37,7 +36,7 @@ class MaskCanvasEditor:
             },
             "optional": {
                 "image": ("IMAGE",),
-                "internal_image": (files if files else ["None"], {
+                "internal_image": (["None", *files], {
                     "default": "None",
                     "image_upload": True,
                 }),
@@ -54,9 +53,8 @@ class MaskCanvasEditor:
     CATEGORY = "Mask/CanvasEditor"
     OUTPUT_NODE = False
     DESCRIPTION = (
-        "Interactive canvas editor — the node body is a visual canvas. "
-        "Drag to pan the background image behind the mask, scroll to zoom, "
-        "shift+scroll to rotate. No sliders needed."
+        "Load a background without queueing, then position it behind the mask "
+        "in a precise floating canvas editor with pan, zoom, rotation, and flip controls."
     )
 
     @classmethod
@@ -88,13 +86,15 @@ class MaskCanvasEditor:
         y_min: int, y_max: int, x_min: int, x_max: int,
         scale: float, rotation: float,
         flip_h: bool, flip_v: bool,
-        offset_x: int, offset_y: int,
+        offset_x: float, offset_y: float,
         device: torch.device,
     ):
-        bbox_cy = (y_min + y_max) / 2.0
-        bbox_cx = (x_min + x_max) / 2.0
-        img_cy = img_h / 2.0
-        img_cx = img_w / 2.0
+        # Use pixel centers, not pixel edges, as the rotation/scale origin.
+        # This removes the half-pixel drift that appears with even dimensions.
+        bbox_cy = (y_min + y_max - 1) / 2.0
+        bbox_cx = (x_min + x_max - 1) / 2.0
+        img_cy = (img_h - 1) / 2.0
+        img_cx = (img_w - 1) / 2.0
 
         theta_rad = math.radians(rotation)
         cos_t = math.cos(theta_rad)
@@ -189,13 +189,28 @@ class MaskCanvasEditor:
                     "or select a file from the 'internal_image' combo."
                 )
 
-        state = json.loads(transform_state) if transform_state else {}
-        scale = float(state.get("scale", 1.0))
-        rotation = float(state.get("rotation", 0.0))
+        try:
+            state = json.loads(transform_state) if transform_state else {}
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("transform_state must be valid JSON") from exc
+        if not isinstance(state, dict):
+            raise ValueError("transform_state must contain a JSON object")
+
+        def finite_number(key: str, default: float, minimum: float, maximum: float) -> float:
+            try:
+                value = float(state.get(key, default))
+            except (TypeError, ValueError):
+                value = default
+            if not math.isfinite(value):
+                value = default
+            return max(minimum, min(maximum, value))
+
+        scale = finite_number("scale", 1.0, 0.01, 10.0)
+        rotation = finite_number("rotation", 0.0, -180.0, 180.0)
         flip_h = bool(state.get("flipH", False))
         flip_v = bool(state.get("flipV", False))
-        offset_x = int(state.get("offsetX", 0))
-        offset_y = int(state.get("offsetY", 0))
+        offset_x = finite_number("offsetX", 0.0, -8192.0, 8192.0)
+        offset_y = finite_number("offsetY", 0.0, -8192.0, 8192.0)
 
         preview_filename, orig_h, orig_w = self._save_preview(image, unique_id)
 

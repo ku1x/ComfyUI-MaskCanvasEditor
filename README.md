@@ -18,15 +18,16 @@
 
 ## Overview
 
-**Mask Canvas Editor** is a **fully graphical** ComfyUI custom node — the node body **IS** the interactive canvas editor. There are no parameter sliders or text widgets to tweak. The mask acts as a fixed "window" at the center of the node, and you directly **drag**, **scroll**, and **click** on the node body to position the background image behind it. The node outputs the image content exactly as seen through the mask.
+**Mask Canvas Editor** is a graphical ComfyUI custom node with a responsive floating canvas editor. The mask bounding box acts as a fixed "window", while you drag, zoom, rotate, flip, or precisely nudge the background image behind it.
 
 Think of it as cropping an image to a mask, but controlled entirely through visual canvas interaction — just like Photoshop's canvas tool.
 
 ### ✨ Key Features
 
-- 🎨 **Node IS the Editor** — No slider widgets, no popup modals. The node body itself is the interactive canvas
+- 🖼️ **Load Without Queueing** — Click **Load Background** to upload an image, preview it immediately, and open the editor
+- 🎨 **Responsive Editor** — High-DPI floating canvas with direct manipulation and precise sliders
 - 🖼️ **Mask as Window** — The mask stays centered; the background image moves behind it
-- 🔄 **Full Transform Control** — Scale (0.01×–10×), rotation (±180°), horizontal/vertical flip, pixel-precise offset
+- 🔄 **Full Transform Control** — Scale (0.01×–10×), rotation (±180°), horizontal/vertical flip, and 0.1-pixel offset nudging
 - 🖱️ **Direct Manipulation** — Drag to pan, scroll to zoom, Shift+scroll to rotate, click toolbar buttons to flip/reset
 - 🎯 **Grid Overlay** — Checkerboard pattern with center crosshair shows the background image bounds and transforms
 - 📦 **Zero Dependencies** — Works with ComfyUI's built-in PyTorch; no extra packages required
@@ -57,28 +58,23 @@ No extra dependencies — just restart ComfyUI.
 
 ### Quick Start
 
-1. Add **Mask Canvas Editor** from the node menu: `Mask/CanvasEditor > Mask Canvas Editor`
-2. Connect a **MASK** and an **IMAGE** to the node inputs
-3. The node body becomes an interactive canvas — **interact directly with it**:
-   - 🖱️ **Drag** on the node body to pan the background image
-   - 🖱️ **Scroll** on the node body to zoom in/out
-   - 🖱️ **Shift+Scroll** on the node body to rotate
-   - 🔘 Click **↔ H** / **↕ V** buttons in the bottom toolbar to flip
-   - 🔘 Click **↺ R** in the toolbar to reset
-4. Queue the workflow — the node outputs the **cropped image** and **cropped mask** at the mask's bounding-box size
+1. Add **Mask Canvas Editor** from `Mask/CanvasEditor > Mask Canvas Editor`.
+2. Connect a **MASK**.
+3. Click **🖼 Load Background** and select an image. It is uploaded to ComfyUI's input directory and the editor opens immediately—no initial queue is required. You can alternatively connect an **IMAGE** input or choose `internal_image`.
+4. Drag to pan, scroll to zoom, Shift+scroll to rotate, or use the sliders. Arrow keys nudge by 1 px; Alt+Arrow nudges by 0.1 px.
+5. Click **Apply**, then queue the workflow to generate the cropped outputs.
 
-> No parameter sliders. No modal dialogs. The node is the tool.
+> Before the first execution, a placeholder mask window is shown because browser-side code cannot inspect an upstream MASK tensor. After execution, the window uses the exact mask bounding-box dimensions.
 
 ### Node Inputs
-
-The node has **only 2 inputs** — no parameter widgets to configure:
 
 | Input | Type | Description |
 |-------|------|-------------|
 | `mask` | MASK | Mask defining the crop window |
-| `image` | IMAGE | Background image to position |
+| `image` | IMAGE, optional | Connected background image |
+| `internal_image` | File, optional | Background loaded with the node button or selected from ComfyUI input |
 
-All transformation parameters (scale, rotation, flip, offset) are controlled **entirely through visual interaction** on the node body.
+All transformation parameters are controlled in the floating editor through direct manipulation, sliders, or keyboard nudging.
 
 ### Node Outputs
 
@@ -126,7 +122,7 @@ The node computes the bounding box of the mask, then builds a **reverse sampling
 Output pixel → (inverse offset) → (inverse rotate) → (inverse scale) → (inverse flip) → Source pixel
 ```
 
-The JavaScript frontend renders the same transform chain visually on the node body as an interactive canvas, giving you real-time feedback as you drag, scroll, and click directly on the node.
+The JavaScript frontend renders the same transform chain in the floating canvas editor, giving you real-time feedback while positioning the image.
 
 ---
 
@@ -177,15 +173,16 @@ MIT License — see [LICENSE](LICENSE) for details.
 
 ## 概述
 
-**Mask Canvas Editor** 是一个**完全图形化**的 ComfyUI 自定义节点——节点体本身就是交互式画布编辑器，没有参数滑块或文字控件。遮罩固定在节点中央作为一个"窗口"，你可以直接在节点体上**拖拽、滚动、点击**来定位背后的背景图片，节点会输出遮罩窗口范围内对应看到的内容。
+**Mask Canvas Editor** 是一个带响应式浮动画布的 ComfyUI 图形化节点。遮罩包围盒固定在画布中央作为“窗口”，你可以拖拽、缩放、旋转、翻转或精确微调背后的底图。
 
 简单来说就是：用遮罩裁剪图片，但是通过在节点上直接进行可视化交互来控制图片位置——就像 Photoshop 的画布工具一样。
 
 ### ✨ 核心功能
 
-- 🎨 **节点即编辑器** — 没有参数滑块，没有模态弹窗。节点体本身就是交互式画布
+- 🖼️ **无需预执行** — 点击 **加载底图** 即可上传、预览并自动打开编辑器
+- 🎨 **响应式编辑器** — 支持高 DPI 的浮动画布、直接操控和精确滑块
 - 🖼️ **遮罩即窗口** — 遮罩固定在画面中央，背景图在其背后移动
-- 🔄 **完整变换控制** — 缩放（0.01×–10×）、旋转（±180°）、水平/垂直翻转、像素级偏移
+- 🔄 **完整变换控制** — 缩放（0.01×–10×）、旋转（±180°）、水平/垂直翻转、0.1 像素偏移微调
 - 🖱️ **直接操控** — 拖拽平移、滚轮缩放、Shift+滚轮旋转、按钮翻转
 - 🎯 **网格覆盖层** — 棋盘格 + 中心十字线直观展示背景图片的边界与变换状态
 - 📦 **零依赖** — 利用 ComfyUI 内置的 PyTorch，无需额外安装
@@ -214,28 +211,23 @@ git clone https://github.com/ku1x/ComfyUI-MaskCanvasEditor.git
 
 ### 快速上手
 
-1. 从节点菜单添加节点：`Mask/CanvasEditor > Mask Canvas Editor`
-2. 将 **MASK** 和 **IMAGE** 连接到节点输入
-3. 节点体变成交互式画布——**直接在节点上操作**：
-   - 🖱️ **拖拽**节点体来平移背景图片
-   - 🖱️ **滚轮**在节点体上缩放
-   - 🖱️ **Shift+滚轮**在节点体上旋转
-   - 🔘 点击底部工具栏的 **↔ H** / **↕ V** 按钮翻转
-   - 🔘 点击底部工具栏的 **↺ R** 重置
-4. 加入队列——节点输出裁剪至遮罩边界框大小的**图片**和**遮罩**
+1. 从节点菜单添加：`Mask/CanvasEditor > Mask Canvas Editor`。
+2. 连接 **MASK**。
+3. 点击 **🖼 Load Background** 选择图片。图片会上传到 ComfyUI input 目录并立即打开编辑器，不需要先运行节点；也可以连接外部 **IMAGE** 或使用 `internal_image`。
+4. 拖拽平移、滚轮缩放、Shift+滚轮旋转，或使用精确滑块。方向键每次移动 1 像素，Alt+方向键每次移动 0.1 像素。
+5. 点击 **Apply**，然后运行工作流生成裁剪结果。
 
-> 没有参数滑块。没有模态弹窗。节点本身就是工具。
+> 首次执行前，浏览器无法读取上游 MASK 张量，因此编辑器显示占位遮罩窗口；执行后会使用真实的遮罩包围盒尺寸。
 
 ### 节点输入
-
-节点**仅有 2 个输入**——没有任何参数控件：
 
 | 输入 | 类型 | 说明 |
 |-------|------|-------------|
 | `mask` | MASK | 定义裁剪窗口的遮罩 |
-| `image` | IMAGE | 需要定位的背景图片 |
+| `image` | IMAGE，可选 | 外部连接的底图 |
+| `internal_image` | 文件，可选 | 通过加载按钮上传或从 ComfyUI input 目录选择的底图 |
 
-所有变换参数（缩放、旋转、翻转、偏移）完全通过节点体上的**可视化交互**控制。
+所有变换参数都可以在浮动编辑器中通过拖拽、滑块或键盘微调控制。
 
 ### 节点输出
 

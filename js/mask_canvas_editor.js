@@ -12,6 +12,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { resolveConnectedImageSource } from "./mce_image_source.js";
+import { computeMaskBBox, maskChannelFromNode } from "./mce_mask_source.js";
 import { applyCanvasTransform, screenDeltaToOffset } from "./mce_transform.js";
 
 const NODE_TYPE = "MaskCanvasEditor";
@@ -76,6 +77,15 @@ function imageViewUrl({ filename, subfolder = "", type = "input" }) {
   return `/view?${params.toString()}`;
 }
 
+function loadImageElement(imageRef) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error(`Unable to load ${imageRef.filename}`));
+    image.src = imageViewUrl(imageRef);
+  });
+}
+
 function chooseImageFile() {
   return new Promise((resolve) => {
     const input = document.createElement("input");
@@ -118,32 +128,20 @@ app.registerExtension({
     ) {
       const generation = (this.__mce_imageGeneration || 0) + 1;
       this.__mce_imageGeneration = generation;
-      return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => {
-          if (generation !== this.__mce_imageGeneration) {
-            resolve(img);
-            return;
-          }
-          this.__mce_img = img;
-          this.__mce_imgW = img.naturalWidth;
-          this.__mce_imgH = img.naturalHeight;
-          this.__mce_origW = originalWidth || img.naturalWidth;
-          this.__mce_origH = originalHeight || img.naturalHeight;
-          this.__mce_imgSource = imageRef;
-          this.setDirtyCanvas(true, true);
-          this.__mce_editorRender?.();
-          if (openEditor) this._openEditor();
-          resolve(img);
-        };
-        img.onerror = () => {
-          if (generation !== this.__mce_imageGeneration) {
-            resolve(img);
-            return;
-          }
-          reject(new Error(`Unable to load ${imageRef.filename}`));
-        };
-        img.src = imageViewUrl(imageRef);
+      return loadImageElement(imageRef).then((img) => {
+        if (generation !== this.__mce_imageGeneration) {
+          return img;
+        }
+        this.__mce_img = img;
+        this.__mce_imgW = img.naturalWidth;
+        this.__mce_imgH = img.naturalHeight;
+        this.__mce_origW = originalWidth || img.naturalWidth;
+        this.__mce_origH = originalHeight || img.naturalHeight;
+        this.__mce_imgSource = imageRef;
+        this.setDirtyCanvas(true, true);
+        this.__mce_editorRender?.();
+        if (openEditor) this._openEditor();
+        return img;
       });
     };
 
@@ -174,10 +172,79 @@ app.registerExtension({
       }
     };
 
+    nodeType.prototype._mceLoadConnectedMask = async function ({ silent = false } = {}) {
+      const connectedInput = this.inputs?.find((input) => input.name === "mask");
+      if (connectedInput?.link == null) return false;
+
+      const source = resolveConnectedImageSource(this, "mask");
+      if (!source) {
+        if (!silent) {
+          window.alert(
+            "Mask Canvas Editor: the connected MASK is generated at runtime. " +
+            "Run the workflow once, or connect the MASK output of a LoadImage node.",
+          );
+        }
+        return false;
+      }
+
+      try {
+        const image = await loadImageElement(source.imageRef);
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        const channel = maskChannelFromNode(source.sourceNode);
+        const bbox = computeMaskBBox(pixels, canvas.width, canvas.height, channel);
+        this.__mce_bboxW = bbox.width;
+        this.__mce_bboxH = bbox.height;
+        this.__mce_maskBBox = bbox;
+        this.__mce_maskSource = source.imageRef;
+        this.__mce_editorRender?.();
+        this.setDirtyCanvas(true, true);
+        return true;
+      } catch (error) {
+        console.warn("[MaskCanvasEditor] Failed to read connected mask:", error);
+        if (!silent) window.alert(`Mask Canvas Editor: ${error.message}`);
+        return false;
+      }
+    };
+
+    nodeType.prototype._mceLoadConnectedInputs = async function (
+      { openEditor = true, silent = false } = {},
+    ) {
+      const imageInput = this.inputs?.find((input) => input.name === "image");
+      const maskInput = this.inputs?.find((input) => input.name === "mask");
+      const [imageLoaded, maskLoaded] = await Promise.all([
+        imageInput?.link != null
+          ? this._mceLoadConnectedImage({ openEditor: false, silent: true })
+          : Promise.resolve(false),
+        maskInput?.link != null
+          ? this._mceLoadConnectedMask({ silent: true })
+          : Promise.resolve(false),
+      ]);
+
+      if (!silent && imageInput?.link != null && !imageLoaded && !this.__mce_img) {
+        window.alert(
+          "Mask Canvas Editor: the connected IMAGE is generated at runtime. " +
+          "Run the workflow once, or connect a LoadImage node.",
+        );
+      } else if (!silent && maskInput?.link != null && !maskLoaded) {
+        window.alert(
+          "Mask Canvas Editor: the connected MASK is generated at runtime. " +
+          "Its exact bounds require one workflow execution.",
+        );
+      }
+
+      if (openEditor && (imageLoaded || this.__mce_img)) this._openEditor();
+      return { imageLoaded, maskLoaded };
+    };
+
     nodeType.prototype._mceUploadBackground = async function ({ openEditor = true } = {}) {
       const connectedImage = this.inputs?.find((input) => input.name === "image");
       if (connectedImage?.link != null) {
-        await this._mceLoadConnectedImage({ openEditor });
+        await this._mceLoadConnectedInputs({ openEditor });
         return;
       }
       const file = await chooseImageFile();
@@ -218,7 +285,9 @@ app.registerExtension({
           imageWidget.value = widgetValue;
         }
 
-        await this._mceLoadServerImage(imageRef, { openEditor });
+        await this._mceLoadServerImage(imageRef, { openEditor: false });
+        await this._mceLoadConnectedMask({ silent: true });
+        if (openEditor) this._openEditor();
         if (this.graph) this.graph._version = (this.graph._version || 0) + 1;
       } catch (error) {
         console.error("[MaskCanvasEditor] Failed to load background:", error);
@@ -244,6 +313,8 @@ app.registerExtension({
       this.__mce_zoom = 1;
       this.__mce_imgSource = null;
       this.__mce_imageGeneration = 0;
+      this.__mce_maskBBox = null;
+      this.__mce_maskSource = null;
       this.__mce_editorRender = null;
 
       // Hidden bridge widget for transform_state
@@ -265,14 +336,11 @@ app.registerExtension({
       });
 
       this.addWidget("button", "🎨 Open Canvas Editor", null, async () => {
-        const connectedImage = this.inputs?.find((input) => input.name === "image");
-        if (connectedImage?.link != null) {
-          const loaded = await this._mceLoadConnectedImage({
-            openEditor: true,
-            silent: Boolean(this.__mce_img),
-          });
-          if (loaded) return;
-        }
+        const result = await this._mceLoadConnectedInputs({
+          openEditor: true,
+          silent: Boolean(this.__mce_img && this.__mce_bboxW),
+        });
+        if (result.imageLoaded || this.__mce_img) return;
         this._openEditor();
       });
 

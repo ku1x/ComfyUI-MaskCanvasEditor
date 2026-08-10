@@ -11,6 +11,7 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { resolveConnectedImageSource } from "./mce_image_source.js";
 import { applyCanvasTransform, screenDeltaToOffset } from "./mce_transform.js";
 
 const NODE_TYPE = "MaskCanvasEditor";
@@ -146,13 +147,37 @@ app.registerExtension({
       });
     };
 
+    nodeType.prototype._mceLoadConnectedImage = async function (
+      { openEditor = true, silent = false } = {},
+    ) {
+      const connectedInput = this.inputs?.find((input) => input.name === "image");
+      if (connectedInput?.link == null) return false;
+
+      const source = resolveConnectedImageSource(this, "image");
+      if (!source) {
+        if (!silent) {
+          window.alert(
+            "Mask Canvas Editor: the connected IMAGE is generated at runtime. " +
+            "Run the workflow once to create its preview, or connect a LoadImage node.",
+          );
+        }
+        return false;
+      }
+
+      try {
+        await this._mceLoadServerImage(source.imageRef, { openEditor });
+        return true;
+      } catch (error) {
+        console.warn("[MaskCanvasEditor] Failed to read connected LoadImage:", error);
+        if (!silent) window.alert(`Mask Canvas Editor: ${error.message}`);
+        return false;
+      }
+    };
+
     nodeType.prototype._mceUploadBackground = async function ({ openEditor = true } = {}) {
       const connectedImage = this.inputs?.find((input) => input.name === "image");
       if (connectedImage?.link != null) {
-        window.alert(
-          "Mask Canvas Editor: disconnect the IMAGE input before using Load Background. " +
-          "A connected IMAGE takes priority over the uploaded file.",
-        );
+        await this._mceLoadConnectedImage({ openEditor });
         return;
       }
       const file = await chooseImageFile();
@@ -239,7 +264,15 @@ app.registerExtension({
         this._mceUploadBackground({ openEditor: true });
       });
 
-      this.addWidget("button", "🎨 Open Canvas Editor", null, () => {
+      this.addWidget("button", "🎨 Open Canvas Editor", null, async () => {
+        const connectedImage = this.inputs?.find((input) => input.name === "image");
+        if (connectedImage?.link != null) {
+          const loaded = await this._mceLoadConnectedImage({
+            openEditor: true,
+            silent: Boolean(this.__mce_img),
+          });
+          if (loaded) return;
+        }
         this._openEditor();
       });
 

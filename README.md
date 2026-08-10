@@ -24,7 +24,7 @@ Think of it as cropping an image to a mask, but controlled entirely through visu
 
 ### ✨ Key Features
 
-- 🖼️ **Load Without Queueing** — Click **Load Background** to upload an image, preview it immediately, and open the editor
+- 🖼️ **Load Without Queueing** — Upload directly or read the selected file from a connected LoadImage node
 - 🎨 **Responsive Editor** — High-DPI floating canvas with direct manipulation and precise sliders
 - 🖼️ **Mask as Window** — The mask stays centered; the background image moves behind it
 - 🔄 **Full Transform Control** — Scale (0.01×–10×), rotation (±180°), horizontal/vertical flip, and 0.1-pixel offset nudging
@@ -60,7 +60,10 @@ No extra dependencies — just restart ComfyUI.
 
 1. Add **Mask Canvas Editor** from `Mask/CanvasEditor > Mask Canvas Editor`.
 2. Connect a **MASK**.
-3. Click **🖼 Load Background** and select an image. It is uploaded to ComfyUI's input directory and the editor opens immediately—no initial queue is required. You can alternatively connect an **IMAGE** input or choose `internal_image`.
+3. Choose a background source:
+   - With no `IMAGE` connection, click **🖼 Load Background** to upload a file and open the editor immediately.
+   - With a **LoadImage** node connected to `IMAGE`, click **Load Background** or **Open Canvas Editor** to read that node's selected file without queueing.
+   - Runtime-generated IMAGE sources must execute once before their pixels are available for preview.
 4. Drag to pan, scroll to zoom, Shift+scroll to rotate, or use the sliders. Arrow keys nudge by 1 px; Alt+Arrow nudges by 0.1 px.
 5. Click **Apply**, then queue the workflow to generate the cropped outputs.
 
@@ -71,7 +74,7 @@ No extra dependencies — just restart ComfyUI.
 | Input | Type | Description |
 |-------|------|-------------|
 | `mask` | MASK | Mask defining the crop window |
-| `image` | IMAGE, optional | Connected background image |
+| `image` | IMAGE, optional | Connected background; LoadImage files can be previewed without execution |
 | `internal_image` | File, optional | Background loaded with the node button or selected from ComfyUI input |
 
 All transformation parameters are controlled in the floating editor through direct manipulation, sliders, or keyboard nudging.
@@ -179,7 +182,7 @@ MIT License — see [LICENSE](LICENSE) for details.
 
 ### ✨ 核心功能
 
-- 🖼️ **无需预执行** — 点击 **加载底图** 即可上传、预览并自动打开编辑器
+- 🖼️ **无需预执行** — 可以直接上传，或自动读取已连接 LoadImage 节点当前选择的图片
 - 🎨 **响应式编辑器** — 支持高 DPI 的浮动画布、直接操控和精确滑块
 - 🖼️ **遮罩即窗口** — 遮罩固定在画面中央，背景图在其背后移动
 - 🔄 **完整变换控制** — 缩放（0.01×–10×）、旋转（±180°）、水平/垂直翻转、0.1 像素偏移微调
@@ -213,7 +216,10 @@ git clone https://github.com/ku1x/ComfyUI-MaskCanvasEditor.git
 
 1. 从节点菜单添加：`Mask/CanvasEditor > Mask Canvas Editor`。
 2. 连接 **MASK**。
-3. 点击 **🖼 Load Background** 选择图片。图片会上传到 ComfyUI input 目录并立即打开编辑器，不需要先运行节点；也可以连接外部 **IMAGE** 或使用 `internal_image`。
+3. 选择底图来源：
+   - 没有连接 `IMAGE` 时，点击 **🖼 Load Background** 上传图片并立即打开编辑器。
+   - `IMAGE` 连接标准 **LoadImage/加载图像** 节点时，点击 **Load Background** 或 **Open Canvas Editor** 会自动读取上游当前选中的图片，不需要运行工作流。
+   - 如果 IMAGE 来自 VAE Decode 等运行时生成节点，仍需先执行一次才能获得预览像素。
 4. 拖拽平移、滚轮缩放、Shift+滚轮旋转，或使用精确滑块。方向键每次移动 1 像素，Alt+方向键每次移动 0.1 像素。
 5. 点击 **Apply**，然后运行工作流生成裁剪结果。
 
@@ -224,7 +230,7 @@ git clone https://github.com/ku1x/ComfyUI-MaskCanvasEditor.git
 | 输入 | 类型 | 说明 |
 |-------|------|-------------|
 | `mask` | MASK | 定义裁剪窗口的遮罩 |
-| `image` | IMAGE，可选 | 外部连接的底图 |
+| `image` | IMAGE，可选 | 外部连接的底图；LoadImage 文件可在执行前直接预览 |
 | `internal_image` | 文件，可选 | 通过加载按钮上传或从 ComfyUI input 目录选择的底图 |
 
 所有变换参数都可以在浮动编辑器中通过拖拽、滑块或键盘微调控制。

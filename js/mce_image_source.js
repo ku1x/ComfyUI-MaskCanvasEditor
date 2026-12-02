@@ -22,6 +22,7 @@ export function parseImageWidgetValue(value) {
 }
 
 function graphLink(graph, linkId) {
+  if (typeof graph?.getLink === "function") return graph.getLink(linkId);
   return graph?.links?.get?.(linkId) || graph?.links?.[linkId] || null;
 }
 

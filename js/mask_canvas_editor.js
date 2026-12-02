@@ -74,7 +74,7 @@ function imageViewUrl({ filename, subfolder = "", type = "input" }) {
     type,
     t: String(Date.now()),
   });
-  return `/view?${params.toString()}`;
+  return api.apiURL(`/view?${params.toString()}`);
 }
 
 function loadImageElement(imageRef) {

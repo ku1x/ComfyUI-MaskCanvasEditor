@@ -47,6 +47,14 @@ assert.deepEqual(resolveConnectedImageSource(editor)?.imageRef, {
   type: "input",
 });
 
+const modernGraph = {
+  getLink: (id) => editor.graph.links[id],
+  getNodeById: editor.graph.getNodeById,
+  get links() { throw new Error("Legacy link table accessed"); },
+};
+assert.equal(resolveConnectedImageSource({ ...editor, graph: modernGraph })?.sourceNode, loadImage);
+assert.equal(resolveConnectedImageSource({ graph: modernGraph, inputs: [{ name: "image", link: 99 }] }), null);
+
 const generatedNode = { id: 2, type: "VAEDecode", widgets: [] };
 editor.graph.links = { 10: { origin_id: 2 } };
 editor.graph.getNodeById = (id) => id === 2 ? generatedNode : null;
